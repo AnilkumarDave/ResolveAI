@@ -83,3 +83,39 @@ Verification:
 - pgvector extension verified
 
 Status: Completed
+
+### D1-05: Application Foundation
+
+Python:
+- Python 3.11.5 virtual environment
+- PyCharm configured
+- FastAPI and Uvicorn
+- Health endpoint verified on port 8000
+- Pytest: 1 passed
+
+Java:
+- IntelliJ IDEA configured
+- Java 21.0.12.1
+- Maven 3.10.2
+- Spring Boot 4.2.1
+- Maven build successful
+- Tests: 1 passed, zero failures or errors
+- Actuator health endpoint verified on port 8080
+
+Issues and Resolutions:
+- Spring Boot ZIP extracted into an additional folder.
+- Moved project files into the correct backend directory.
+
+Known Warnings:
+- Python HTTPX TestClient deprecation warning
+- Java Mockito dynamic agent warning
+- Both test suites passed despite warnings.
+
+### D1-06: Architecture and Threat Model
+
+- Documented MVP requirements and future scope.
+- Created initial STRIDE threat model.
+- Defined AI security and testing requirements.
+- Confirmed live AWS deployment as an MVP requirement.
+
+Status: Day 1 technical foundation verified.
