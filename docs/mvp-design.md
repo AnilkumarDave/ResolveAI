@@ -79,3 +79,48 @@ Application deployment -> AWS EC2 and Docker
 ## Status
 Architecture approved as initial MVP design.
 Implementation is in progress.
+
+## RAI-2 Phase 1 backend
+
+The Java backend exposes `POST /api/incidents/analyse` and versioned
+`/api/ticket-previews` endpoints for creating, retrieving, editing,
+approving or rejecting previews. `POST /api/ticket-previews/{id}/create`
+requires an `Idempotency-Key` header and the approved version. Only the
+preview owner may approve or submit it. Editing invalidates approval; a
+creation claim freezes the preview. Creation is currently disabled by
+the production Jira gateway.
+
+The configured JWT issuer must be HTTPS. `JWT_ISSUER_URI` and
+`JWT_AUDIENCE` are required; `JWT_SUBJECT_CLAIM` and `JWT_ROLES_CLAIM`
+select the subject and array-of-roles claims. Only `ANALYST` and `ADMIN`
+roles can access the API. Identity provider setup is a deployment
+dependency; missing configuration fails closed. Requests authenticate
+only through the Authorization Bearer header. Sessions, form login,
+HTTP Basic, and token cookies are not authentication methods.
+
+CSRF protection remains enabled except for `/api/**`. That exemption is
+limited to the stateless, Bearer-header-only API; any future
+cookie-authenticated endpoint must not inherit it. The Python service
+must remain private and protected by an authenticated service boundary
+before production deployment.
+
+Flyway owns the workflow schema. Configure the database and Jira field
+mapping through environment variables in the backend's
+`application.properties`. An existing non-empty database without Flyway
+history requires a reviewed backup and explicit Flyway baseline at
+version `0` before applying migration V1; do not silently baseline an
+unknown database.
+
+Creation attempts are committed before dispatch. An ambiguous response
+is stored as `UNKNOWN`, and a crash can leave `CREATING`; neither state
+is retried automatically. Jira reconciliation and an application MCP
+integration are deferred, so these states require operator investigation
+and no live Jira ticket can yet be created. Drafts contain incident data;
+retention, access controls and encryption at rest require deployment
+policy. Audit records omit ticket and incident content.
+
+RAI-2 coverage: AC-01 and AC-02 have backend support (the React review
+screen remains future work); AC-03, AC-06 and AC-08 have backend
+enforcement; AC-04 and AC-05 are testable only with a mocked Jira
+gateway; AC-07 prevents blind retry but reconciliation is not yet
+implemented. These are Phase 1 limitations, not completion claims.
