@@ -31,6 +31,7 @@ class PythonRagAnalysisClientTests {
     private final AtomicInteger status = new AtomicInteger(200);
     private final AtomicInteger requests = new AtomicInteger();
     private final AtomicInteger delayMillis = new AtomicInteger();
+    private final AtomicInteger chunked = new AtomicInteger();
     private HttpServer server;
     private PythonRagAnalysisClient client;
 
@@ -49,9 +50,11 @@ class PythonRagAnalysisClientTests {
             }
             byte[] data = response.get().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(status.get(), data.length);
+            exchange.sendResponseHeaders(status.get(), chunked.get() == 1 ? 0 : data.length);
             try (var output = exchange.getResponseBody()) {
                 output.write(data);
+            } catch (IOException ignored) {
+                // The client may close the stream after rejecting an oversized response.
             }
         });
         server.start();
@@ -141,6 +144,41 @@ class PythonRagAnalysisClientTests {
                         "\"troubleshooting_steps\":[1]"))) {
             response.set(body);
             assertThrows(AiServiceException.class, () -> client.analyse(DESCRIPTION), body);
+        }
+    }
+
+    @Test
+    void enforcesFieldAndListLimitsWhileAllowingBoundaries() {
+        String steps = String.join(",", java.util.Collections.nCopies(50, "\"step\""));
+        String ids = String.join(",", java.util.Collections.nCopies(50, "\"id\""));
+        String boundary = VALID.replace("VPN unavailable", "s".repeat(4000))
+                .replace("\"Check connectivity\"", "\"" + "t".repeat(2000) + "\"")
+                .replace("\"source_document_ids\":[]", "\"source_document_ids\":[\"" + "i".repeat(256) + "\"]");
+        response.set(boundary);
+        assertEquals(4000, client.analyse(DESCRIPTION).summary().length());
+        response.set(VALID.replace("\"Check connectivity\"", steps)
+                .replace("\"source_document_ids\":[]", "\"source_document_ids\":[" + ids + "]"));
+        assertEquals(50, client.analyse(DESCRIPTION).sourceDocumentIds().size());
+
+        for (String oversized : List.of(
+                VALID.replace("VPN unavailable", "s".repeat(4001)),
+                VALID.replace("Check connectivity", "t".repeat(2001)),
+                VALID.replace("\"Check connectivity\"", steps + ",\"extra\""),
+                VALID.replace("\"source_document_ids\":[]", "\"source_document_ids\":[\"" + "i".repeat(257) + "\"]"),
+                VALID.replace("\"source_document_ids\":[]", "\"source_document_ids\":[" + ids + ",\"extra\"]"))) {
+            response.set(oversized);
+            assertThrows(AiServiceException.class, () -> client.analyse(DESCRIPTION));
+        }
+    }
+
+    @Test
+    void rejectsOversizedBodiesWithAndWithoutContentLengthWithoutLeakingContent() {
+        String marker = "SYNTHETIC_PRIVATE_MARKER";
+        response.set(VALID.replace("VPN unavailable", marker + "x".repeat(65536)));
+        for (int mode : List.of(0, 1)) {
+            chunked.set(mode);
+            var failure = assertThrows(AiServiceException.class, () -> client.analyse(DESCRIPTION));
+            assertTrue(!failure.getMessage().contains(marker));
         }
     }
 }

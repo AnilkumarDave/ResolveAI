@@ -104,12 +104,22 @@ cookie-authenticated endpoint must not inherit it. The Python service
 must remain private and protected by an authenticated service boundary
 before production deployment.
 
-Flyway owns the workflow schema. Configure the database and Jira field
-mapping through environment variables in the backend's
-`application.properties`. An existing non-empty database without Flyway
-history requires a reviewed backup and explicit Flyway baseline at
-version `0` before applying migration V1; do not silently baseline an
-unknown database.
+Flyway owns the workflow schema. `DATABASE_URL`, `DATABASE_USERNAME`,
+and `DATABASE_PASSWORD` must be explicitly configured for a dedicated
+workflow database. Migrations are disabled by default; enable
+`FLYWAY_ENABLED=true` only after verifying the target database. Never
+automatically baseline or migrate the knowledge database. An existing
+non-empty database without Flyway history requires a reviewed backup and
+explicit Flyway baseline at version `0` before applying migration V1.
+Configure Jira field mapping through the environment variables in
+`application.properties`.
+
+The Java AI client limits responses to 64 KiB, summaries to 4,000
+characters, each troubleshooting step to 2,000 characters, each source
+ID to 256 characters, and each list to 50 entries. The Python schema
+does not impose these maxima, so larger otherwise valid Python responses
+are rejected by Java. Ticket preview summaries remain limited to 255
+characters.
 
 Creation attempts are committed before dispatch. An ambiguous response
 is stored as `UNKNOWN`, and a crash can leave `CREATING`; neither state

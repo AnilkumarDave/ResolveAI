@@ -10,6 +10,7 @@ import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.cfg.CoercionAction;
 import tools.jackson.databind.cfg.CoercionInputShape;
@@ -18,8 +19,10 @@ import tools.jackson.databind.type.LogicalType;
 
 @Component
 public class PythonRagAnalysisClient implements IncidentAnalysisClient {
+    private static final int MAX_RESPONSE_BYTES = 64 * 1024;
     private final RestClient client;
     private final Validator validator;
+    private final JsonMapper mapper;
 
     public PythonRagAnalysisClient(
             Validator validator,
@@ -35,7 +38,7 @@ public class PythonRagAnalysisClient implements IncidentAnalysisClient {
         var http = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(readTimeout);
-        var mapper = JsonMapper.builder()
+        this.mapper = JsonMapper.builder()
                 .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
                 .withCoercionConfig(LogicalType.Textual, config -> config
                         .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
@@ -65,9 +68,18 @@ public class PythonRagAnalysisClient implements IncidentAnalysisClient {
             response = client.post()
                     .uri("/incidents/analyse/rag")
                     .body(new Request(description))
-                    .retrieve()
-                    .body(IncidentAnalysis.Response.class);
-        } catch (RestClientException ex) {
+                    .exchange((request, result) -> {
+                        if (!result.getStatusCode().is2xxSuccessful()
+                                || result.getHeaders().getContentLength() > MAX_RESPONSE_BYTES) {
+                            throw new AiServiceException();
+                        }
+                        byte[] body = result.getBody().readNBytes(MAX_RESPONSE_BYTES + 1);
+                        if (body.length > MAX_RESPONSE_BYTES) {
+                            throw new AiServiceException();
+                        }
+                        return mapper.readValue(body, IncidentAnalysis.Response.class);
+                    });
+        } catch (RestClientException | JacksonException ex) {
             throw new AiServiceException();
         }
 

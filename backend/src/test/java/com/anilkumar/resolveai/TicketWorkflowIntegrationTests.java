@@ -68,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @Testcontainers
 @SpringBootTest(properties = {
+        "spring.flyway.enabled=true",
         "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://issuer.example.test",
         "resolveai.security.audience=synthetic-audience",
         "resolveai.ticket.project-key=SYN",
@@ -297,6 +298,92 @@ class TicketWorkflowIntegrationTests {
                         .content("{\"version\":1,\"summary\":\"\",\"description\":\"x\",\"priority\":\"Medium\"}"))
                 .andExpect(status().isBadRequest());
         verify(jira, never()).create(anyString());
+    }
+
+    @Test
+    void approvalRequestsRejectInvalidValuesTypesAndUnexpectedFields() throws Exception {
+        var preview = workflow.createPreview("analyst", INCIDENT);
+        for (String body : List.of(
+                "{\"version\":1,\"decision\":\"INVALID\"}",
+                "{\"version\":1,\"decision\":0}",
+                "{\"version\":1,\"decision\":1}",
+                "{\"version\":0,\"decision\":\"APPROVED\"}",
+                "{\"version\":-1,\"decision\":\"APPROVED\"}",
+                "{\"version\":1.0,\"decision\":\"APPROVED\"}",
+                "{\"version\":\"1\",\"decision\":\"APPROVED\"}",
+                "{\"version\":9223372036854775808,\"decision\":\"APPROVED\"}",
+                "{\"version\":null,\"decision\":\"APPROVED\"}",
+                "{\"decision\":\"APPROVED\"}",
+                "{\"version\":1}",
+                "{\"version\":1,\"decision\":null}",
+                "{\"version\":1,\"decision\":\"APPROVED\",\"user\":\"other\"}",
+                "{\"version\":1,\"decision\":\"REJECTED\",\"decision\":\"APPROVED\"}",
+                "{\"version\":1,\"version\":1,\"decision\":\"APPROVED\"}")) {
+            mvc.perform(post("/api/ticket-previews/{id}/approval", preview.id())
+                            .header("Authorization", "Bearer analyst")
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        assertEquals("DRAFT", workflow.getPreview(preview.id(), "analyst").status());
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM ticket_approvals WHERE preview_id = ?",
+                Integer.class, preview.id()));
+        verify(jira, never()).create(anyString());
+    }
+
+    @Test
+    void anotherUserCannotEditOrSubmitAnApprovedPreview() throws Exception {
+        var preview = workflow.createPreview("analyst", INCIDENT);
+        workflow.decide(preview.id(), "analyst", 1, Decision.APPROVED);
+        when(jira.isAvailable()).thenReturn(true);
+        mvc.perform(put("/api/ticket-previews/{id}", preview.id())
+                        .header("Authorization", "Bearer other")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":1,\"summary\":\"changed\",\"description\":\"changed\","
+                                + "\"priority\":\"Medium\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/ticket-previews/{id}/create", preview.id())
+                        .header("Authorization", "Bearer other").header("Idempotency-Key", "cross-user")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"version\":1}"))
+                .andExpect(status().isNotFound());
+        assertEquals("APPROVED", workflow.getPreview(preview.id(), "analyst").status());
+        verify(jira, never()).create(anyString());
+    }
+
+    @Test
+    void simultaneousDifferentIdempotencyKeysClaimOnlyOnce() throws Exception {
+        var preview = workflow.createPreview("analyst", INCIDENT);
+        workflow.decide(preview.id(), "analyst", 1, Decision.APPROVED);
+        when(jira.isAvailable()).thenReturn(true);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(2);
+        when(jira.create(anyString())).thenReturn("SYN-456");
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timed out");
+                try {
+                    return workflow.create(preview.id(), "analyst", 1, "race-one").status();
+                } catch (WorkflowException ex) {
+                    return ex.status().toString();
+                }
+            });
+            var second = executor.submit(() -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("test timed out");
+                try {
+                    return workflow.create(preview.id(), "analyst", 1, "race-two").status();
+                } catch (WorkflowException ex) {
+                    return ex.status().toString();
+                }
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(java.util.Set.of("CREATED", "409 CONFLICT"),
+                    java.util.Set.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)));
+        }
+        verify(jira, times(1)).create(anyString());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM ticket_creation_operations WHERE preview_id = ?",
+                Integer.class, preview.id()));
     }
 
     @Test
